@@ -34,7 +34,7 @@ jobs:
         run: yamllint --strict .
 
       - name: shellcheck
-        run: shellcheck scripts/*.sh terraform/modules/*/files/*.sh
+        run: shellcheck scripts/*.sh terraform/modules/*/files/*.sh lab/migration/*.sh
 
       - name: Dashboards match their generator
         run: python3 tools/dashboards/build.py --check
@@ -113,6 +113,34 @@ jobs:
         env:
           ANSIBLE_FORCE_COLOR: "1"
           PY_COLORS: "1"
+
+  migration:
+    name: Rehearse the server migration runbook
+    needs: [lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Disposable servers: every stage of docs/server-migration-runbook.md under client
+      # traffic, a rollback that copies the new server's data back, and a second
+      # migration. Fails if any checksum differs or an acknowledged write is lost.
+      - name: Migration drill
+        run: make migration-drill MIGRATION_ARGS="--label 'GitHub Actions ubuntu-24.04' --rows 50000 --files 200"
+
+      - name: Keep the results and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: migration-drill
+          path: |
+            .cache/migration-lab/results.json
+            .cache/migration-lab/logs/
+            .cache/migration-lab/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
 
   smoke:
     name: Start the stack and test it end to end

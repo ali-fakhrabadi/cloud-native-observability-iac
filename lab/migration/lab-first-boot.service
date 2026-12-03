@@ -1,0 +1,11 @@
+[Unit]
+Description=Lab first boot: SSH host keys and the operator's authorized key
+Before=ssh.service
+ConditionPathExists=!/home/deploy/.ssh/authorized_keys
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lab-first-boot
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,38 @@
+---
+# What is being moved. Fill these in from the stage 1 report (01-capture.yml).
+
+# Services that write the data: stopped for the final sync, started after a restore.
+migration_services: [notes-api]
+# Further services that must run on the new server (checked by 05-verify.yml).
+migration_verify_services: [nginx, ssh]
+# PostgreSQL databases, dumped with pg_dump and restored with pg_restore.
+migration_databases:
+  - {name: notes, owner: notes}
+# Directories copied with rsync; every file gets the directory's owner on arrival.
+migration_paths:
+  - {path: /var/lib/notes/files, owner: notes, group: notes}
+# Answers 200 on the server itself when the service works.
+migration_health_url: http://127.0.0.1/healthz
+# Roles that install the services on the new server (after linux_hardening).
+migration_build_roles: [notes_app]
+
+# Load balancer: nginx with an upstream file the cut-over rewrites.
+migration_edge_upstream_file: /etc/nginx/conf.d/migration-upstream.conf
+migration_edge_health_url: http://127.0.0.1/healthz
+migration_backend_port: 80
+
+# Working directories: dumps on the servers, staging copy and reports on the controller.
+migration_dump_dir: /var/backups/migration
+migration_staging_dir: /lab/staging
+migration_artifacts_dir: /lab/artifacts
+
+# SSH settings the reports of stages 1 and 6 show (old against new server).
+migration_report_ssh_settings:
+  - port
+  - permitrootlogin
+  - passwordauthentication
+  - kbdinteractiveauthentication
+  - x11forwarding
+  - allowtcpforwarding
+  - maxauthtries
+  - allowgroups

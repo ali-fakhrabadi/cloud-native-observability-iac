@@ -1,0 +1,96 @@
+---
+# Stage 6: check the result. Read-only. Fails if the new server is not hardened, its
+# services are not enabled and healthy, clients do not reach it, or the old server still
+# runs the services (two writers would split the data).
+#   ansible-playbook -i inventories/<env> playbooks/migration/05-verify.yml
+- name: "Stage 6: verify the new server"
+  hosts: migration_target
+  become: true
+  tasks:
+    - name: Run the shared checks
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+    - name: Read the service states
+      ansible.builtin.service_facts:
+
+    - name: The services run and start at boot
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services'][item ~ '.service']['state'] == 'running'
+          - ansible_facts['services'][item ~ '.service']['status'] == 'enabled'
+        fail_msg: "{{ item }} is not running and enabled on the new server."
+        quiet: true
+      loop: "{{ migration_services + migration_verify_services }}"
+
+    - name: The service answers its health check
+      ansible.builtin.uri:
+        url: "{{ migration_health_url }}"
+        return_content: true
+      register: migration_verify_health
+
+    - name: Read the effective SSH settings
+      ansible.builtin.command: sshd -T
+      register: migration_verify_sshd
+      changed_when: false
+      check_mode: false
+
+    - name: Read the firewall status
+      ansible.builtin.command: ufw status verbose
+      register: migration_verify_ufw
+      changed_when: false
+      check_mode: false
+
+    - name: The server is hardened
+      ansible.builtin.assert:
+        that:
+          - "'passwordauthentication no' in migration_verify_sshd.stdout_lines"
+          - "'permitrootlogin no' in migration_verify_sshd.stdout_lines"
+          - "'kbdinteractiveauthentication no' in migration_verify_sshd.stdout_lines"
+          - "'Status: active' in migration_verify_ufw.stdout_lines"
+          - migration_verify_ufw.stdout is search('Default. deny [(]incoming[)]')
+          - ansible_facts['services']['fail2ban.service']['state'] == 'running'
+        fail_msg: The new server is not hardened as linux_hardening configures it.
+        quiet: true
+
+    - name: Save the result on the controller
+      ansible.builtin.copy:
+        content: |
+          {{ {'host': inventory_hostname,
+              'os': ansible_facts['distribution'] ~ ' ' ~ ansible_facts['distribution_version'],
+              'health': migration_verify_health.json,
+              'ssh': migration_verify_sshd.stdout_lines
+                     | select('match', '^(' ~ migration_report_ssh_settings | join('|') ~ ') ') | list,
+              'firewall': migration_verify_ufw.stdout_lines} | to_nice_json }}
+        dest: "{{ migration_artifacts_dir }}/verify-{{ inventory_hostname }}.json"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+
+- name: "Stage 6: clients reach the new server"
+  hosts: migration_edge
+  tasks:
+    - name: Ask through the load balancer which server answers
+      ansible.builtin.uri:
+        url: "{{ migration_edge_health_url }}"
+        return_content: true
+      register: migration_verify_edge
+
+    - name: The new server answers
+      ansible.builtin.assert:
+        that: migration_verify_edge.json.host == hostvars[groups['migration_target'][0]]['migration_verify_health']['json']['host']
+        fail_msg: "Clients reach {{ migration_verify_edge.json.host }}, not the new server."
+        quiet: true
+
+- name: "Stage 6: the old server no longer writes"
+  hosts: migration_source
+  become: true
+  tasks:
+    - name: Read the service states
+      ansible.builtin.service_facts:
+
+    - name: The services are stopped on the old server
+      ansible.builtin.assert:
+        that: ansible_facts['services'][item ~ '.service']['state'] != 'running'
+        fail_msg: "{{ item }} still runs on the old server: stop it before clients write to both."
+        quiet: true
+      loop: "{{ migration_services }}"

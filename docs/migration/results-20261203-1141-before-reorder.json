@@ -1,0 +1,367 @@
+{
+  "generated_by": "scripts/migration_drill.py",
+  "date_utc": "2026-12-03T11:41:39Z",
+  "where": "lab VM, 10 vCPU",
+  "dataset": {
+    "rows": 200219,
+    "files": 620,
+    "file_bytes": 52434275,
+    "database_bytes": [
+      "15.20 (Debian 15.20-0+deb12u1) notes 52288871",
+      "15.20 (Debian 15.20-0+deb12u1) postgres 7708007"
+    ]
+  },
+  "old_server": {
+    "os": "Debian 12.15",
+    "ssh": [
+      "port 22",
+      "maxauthtries 6",
+      "permitrootlogin without-password",
+      "passwordauthentication yes",
+      "kbdinteractiveauthentication no",
+      "x11forwarding yes",
+      "allowtcpforwarding yes"
+    ],
+    "firewall": "ufw not installed"
+  },
+  "new_server": {
+    "os": "Ubuntu 24.04",
+    "ssh": [
+      "port 22",
+      "maxauthtries 3",
+      "permitrootlogin no",
+      "passwordauthentication no",
+      "kbdinteractiveauthentication no",
+      "x11forwarding no",
+      "allowtcpforwarding local",
+      "allowgroups sudo"
+    ],
+    "firewall": [
+      "Status: active",
+      "Logging: on (low)",
+      "Default: deny (incoming), allow (outgoing), deny (routed)"
+    ]
+  },
+  "runbook_seconds": 287.6,
+  "stages": [
+    {
+      "stage": "lab-setup",
+      "part": "lab",
+      "command": "ansible-playbook -i inventories/migration-lab /work/lab/migration/legacy.yml -e lab_rows=200000 -e lab_files=400",
+      "seconds": 95.4,
+      "recap": {
+        "edge": {
+          "ok": 5,
+          "changed": 3,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 18,
+          "changed": 16,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": -100.7
+    },
+    {
+      "stage": "1-capture",
+      "part": "runbook",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/01-capture.yml",
+      "seconds": 23.6,
+      "recap": {
+        "old-server": {
+          "ok": 20,
+          "changed": 3,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 0.0
+    },
+    {
+      "stage": "2-build",
+      "part": "runbook",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/02-build.yml",
+      "seconds": 130.9,
+      "recap": {
+        "edge": {
+          "ok": 1,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "new-server": {
+          "ok": 45,
+          "changed": 27,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 23.6
+    },
+    {
+      "stage": "3-presync",
+      "part": "runbook",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/03-sync.yml",
+      "seconds": 52.2,
+      "recap": {
+        "new-server": {
+          "ok": 17,
+          "changed": 11,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 19,
+          "changed": 6,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 154.6
+    },
+    {
+      "stage": "4-final-sync",
+      "part": "runbook",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/03-sync.yml -e migration_phase=final",
+      "seconds": 48.7,
+      "recap": {
+        "new-server": {
+          "ok": 20,
+          "changed": 11,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 20,
+          "changed": 8,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 206.7
+    },
+    {
+      "stage": "5-cutover",
+      "part": "runbook",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/04-cutover.yml",
+      "seconds": 11.2,
+      "recap": {
+        "edge": {
+          "ok": 9,
+          "changed": 2,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 255.5
+    },
+    {
+      "stage": "6-verify",
+      "part": "runbook",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/05-verify.yml",
+      "seconds": 20.9,
+      "recap": {
+        "edge": {
+          "ok": 3,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "new-server": {
+          "ok": 11,
+          "changed": 1,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 3,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 266.7
+    },
+    {
+      "stage": "build-again",
+      "part": "idempotence",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/02-build.yml",
+      "seconds": 53.1,
+      "recap": {
+        "edge": {
+          "ok": 1,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "new-server": {
+          "ok": 41,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 287.6
+    },
+    {
+      "stage": "rollback",
+      "part": "rollback",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/rollback.yml -e migration_rollback_sync_back=true",
+      "seconds": 54.6,
+      "recap": {
+        "edge": {
+          "ok": 6,
+          "changed": 2,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "new-server": {
+          "ok": 20,
+          "changed": 8,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 22,
+          "changed": 10,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 355.7
+    },
+    {
+      "stage": "again-final-sync",
+      "part": "re-migration",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/03-sync.yml -e migration_phase=final",
+      "seconds": 50.5,
+      "recap": {
+        "new-server": {
+          "ok": 20,
+          "changed": 10,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 20,
+          "changed": 8,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 420.3
+    },
+    {
+      "stage": "again-cutover",
+      "part": "re-migration",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/04-cutover.yml",
+      "seconds": 11.2,
+      "recap": {
+        "edge": {
+          "ok": 9,
+          "changed": 2,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 470.8
+    },
+    {
+      "stage": "again-verify",
+      "part": "re-migration",
+      "command": "ansible-playbook -i inventories/migration-lab playbooks/migration/05-verify.yml",
+      "seconds": 20.9,
+      "recap": {
+        "edge": {
+          "ok": 3,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "new-server": {
+          "ok": 11,
+          "changed": 1,
+          "unreachable": 0,
+          "failed": 0
+        },
+        "old-server": {
+          "ok": 3,
+          "changed": 0,
+          "unreachable": 0,
+          "failed": 0
+        }
+      },
+      "start_s": 482.0
+    }
+  ],
+  "integrity": {
+    "final_sync_match": true,
+    "rollback_sync_back_match": true,
+    "final_fingerprint": {
+      "databases": {
+        "notes": {
+          "sequences": {
+            "public.notes_id_seq": 200219
+          },
+          "tables": {
+            "public.notes": {
+              "md5": "6fa70ed677d568cd38a9b1f51bcd3c4d",
+              "rows": 200219
+            }
+          }
+        }
+      },
+      "paths": {
+        "/var/lib/notes/files": {
+          "bytes": 52434275,
+          "files": 620,
+          "sha256": "93bd4f765de5c501f4d01516831e8ecb3a9face8e559a99780d6938f2ec97775"
+        }
+      }
+    },
+    "acknowledged_writes": 360,
+    "acknowledged_writes_missing": 0
+  },
+  "build_rerun_changed": {
+    "edge": 0,
+    "new-server": 0
+  },
+  "client_requests": {
+    "total": 2560,
+    "failed": 755,
+    "outages": [
+      {
+        "seconds": 52.0,
+        "failed_requests": 260,
+        "during": [
+          "4-final-sync",
+          "5-cutover"
+        ],
+        "from_s": 213.9,
+        "to_s": 266.0
+      },
+      {
+        "seconds": 45.8,
+        "failed_requests": 229,
+        "during": [
+          "rollback"
+        ],
+        "from_s": 363.9,
+        "to_s": 409.7
+      },
+      {
+        "seconds": 53.3,
+        "failed_requests": 266,
+        "during": [
+          "again-final-sync",
+          "again-cutover"
+        ],
+        "from_s": 427.9,
+        "to_s": 481.2
+      }
+    ]
+  }
+}

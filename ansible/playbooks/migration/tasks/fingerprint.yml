@@ -1,0 +1,28 @@
+---
+# Fingerprint the data on this host (files/fingerprint.py) and keep a copy on the
+# controller. Vars: migration_fingerprint_label (capture, final, rollback, ...).
+- name: Fingerprint the databases and data directories
+  ansible.builtin.script:
+    cmd: >-
+      fingerprint.py
+      {% for db in migration_databases %} --database {{ db.name | quote }}{% endfor %}
+      {% for p in migration_paths %} --path {{ p.path | quote }}{% endfor %}
+    executable: python3
+  register: migration_fingerprint_run
+  changed_when: false
+  check_mode: false
+
+- name: Keep the fingerprint for later comparisons
+  ansible.builtin.set_fact:
+    migration_fingerprint: "{{ migration_fingerprint_run.stdout | from_json }}"
+
+- name: Save the fingerprint on the controller
+  ansible.builtin.copy:
+    content: |
+      {{ {'host': inventory_hostname, 'label': migration_fingerprint_label,
+          'taken_at': now(utc=true).isoformat(timespec='seconds') ~ 'Z',
+          'fingerprint': migration_fingerprint} | to_nice_json }}
+    dest: "{{ migration_artifacts_dir }}/fingerprint-{{ migration_fingerprint_label }}-{{ inventory_hostname }}.json"
+    mode: "0644"
+  delegate_to: localhost
+  become: false

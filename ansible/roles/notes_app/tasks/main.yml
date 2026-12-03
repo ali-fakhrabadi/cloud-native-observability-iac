@@ -1,0 +1,95 @@
+---
+- name: Install PostgreSQL, nginx and the Python driver
+  ansible.builtin.apt:
+    name: [postgresql, nginx, python3-psycopg2]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Keep PostgreSQL running
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Create the service account
+  ansible.builtin.user:
+    name: "{{ notes_app_user }}"
+    system: true
+    home: "{{ notes_app_data_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create the data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ notes_app_user }}"
+    group: "{{ notes_app_user }}"
+    mode: "0750"
+  loop:
+    - "{{ notes_app_data_dir }}"
+    - "{{ notes_app_files_dir }}"
+
+# Peer authentication over the local socket: the OS account is the database role, so
+# there is no password to store, rotate or migrate.
+- name: Create the database role
+  community.postgresql.postgresql_user:
+    name: "{{ notes_app_user }}"
+  become: true
+  become_user: postgres
+
+- name: Create the database
+  community.postgresql.postgresql_db:
+    name: "{{ notes_app_database }}"
+    owner: "{{ notes_app_user }}"
+  become: true
+  become_user: postgres
+
+- name: Install the application
+  ansible.builtin.copy:
+    src: notes_api.py
+    dest: "{{ notes_app_install_dir }}/"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart the notes API
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: notes-api.service.j2
+    dest: /etc/systemd/system/notes-api.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the notes API
+
+- name: Put nginx in front of the API
+  ansible.builtin.template:
+    src: nginx-site.conf.j2
+    dest: /etc/nginx/sites-available/notes
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload nginx
+
+- name: Enable the site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/notes
+    dest: /etc/nginx/sites-enabled/notes
+    state: link
+  notify: Reload nginx
+
+- name: Disable the default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+
+- name: Run the API and nginx
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: "{{ notes_app_state }}"
+    enabled: true
+    daemon_reload: true
+  loop: [notes-api, nginx]

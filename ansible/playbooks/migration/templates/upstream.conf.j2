@@ -1,0 +1,5 @@
+# Managed by playbooks/migration (04-cutover.yml, rollback.yml).
+# Clients are served by {{ migration_edge_backend }}.
+upstream migration_backend {
+    server {{ hostvars[migration_edge_backend]['ansible_host'] | default(migration_edge_backend) }}:{{ migration_backend_port }};
+}

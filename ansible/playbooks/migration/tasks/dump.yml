@@ -1,0 +1,103 @@
+---
+# Dump the databases on this host and copy the dumps and data directories to the
+# controller's staging area with rsync (only changed files move on later runs).
+# Everything that does not need the data frozen runs first; the services stop (when
+# migration_dump_stop_services is true) right before pg_dump, which keeps downtime short.
+# Vars: migration_restore_host, the server the data goes to; migration_dump_stop_services.
+- name: Install rsync
+  ansible.builtin.apt:
+    name: rsync
+    state: present
+
+- name: Read the PostgreSQL version here
+  ansible.builtin.command: psql -X -A -t -c "SHOW server_version_num"
+  register: migration_pg_here
+  become: true
+  become_user: postgres
+  changed_when: false
+  check_mode: false
+
+- name: Read the PostgreSQL version on the receiving server
+  ansible.builtin.command: psql -X -A -t -c "SHOW server_version_num"
+  register: migration_pg_there
+  delegate_to: "{{ migration_restore_host }}"
+  become: true
+  become_user: postgres
+  changed_when: false
+  check_mode: false
+
+# pg_restore cannot read custom-format dumps from a newer major version, which is what a
+# rollback to the old server needs: then the dump is plain SQL, loaded with psql.
+- name: Choose the dump format
+  ansible.builtin.set_fact:
+    migration_dump_format: >-
+      {{ 'plain' if (migration_pg_there.stdout | int) // 10000 < (migration_pg_here.stdout | int) // 10000
+         else 'custom' }}
+
+- name: Empty the dump directory
+  ansible.builtin.file:
+    path: "{{ migration_dump_dir }}"
+    state: absent
+
+- name: Create the dump directory
+  ansible.builtin.file:
+    path: "{{ migration_dump_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+
+- name: Create the staging directories on the controller
+  ansible.builtin.file:
+    path: "{{ migration_staging_dir }}/{{ item }}"
+    state: directory
+    mode: "0750"
+  loop: "{{ ['dumps'] + migration_paths | map(attribute='path') | map('regex_replace', '^/', 'paths/') | list }}"
+  delegate_to: localhost
+  become: false
+
+# From here until the cut-over (or the end of the rollback), clients get errors.
+- name: Stop the services that write the data (downtime starts)
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: stopped
+  loop: "{{ migration_services }}"
+  when: migration_dump_stop_services | bool
+
+- name: Dump the databases
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pg_dump', '--format=' ~ migration_dump_format, '--no-owner', '--file',
+          migration_dump_dir ~ '/' ~ item.name ~ ('.sql' if migration_dump_format == 'plain' else '.dump'),
+          item.name] }}
+  loop: "{{ migration_databases }}"
+  loop_control:
+    label: "{{ item.name }} ({{ migration_dump_format }})"
+  become: true
+  become_user: postgres
+  changed_when: true
+
+- name: Copy the dumps to the controller
+  ansible.posix.synchronize:
+    mode: pull
+    src: "{{ migration_dump_dir }}/"
+    dest: "{{ migration_staging_dir }}/dumps/"
+    archive: true
+    delete: true
+    rsync_path: sudo -n rsync
+    use_ssh_args: true
+  become: false
+
+- name: Copy the data directories to the controller
+  ansible.posix.synchronize:
+    mode: pull
+    src: "{{ item.path }}/"
+    dest: "{{ migration_staging_dir }}/paths{{ item.path }}/"
+    archive: true
+    delete: true
+    rsync_path: sudo -n rsync
+    use_ssh_args: true
+  loop: "{{ migration_paths }}"
+  loop_control:
+    label: "{{ item.path }}"
+  become: false

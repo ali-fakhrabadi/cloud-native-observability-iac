@@ -1,0 +1,83 @@
+---
+# Rollback: clients go back to the old server, from any stage.
+#
+#   Before the cut-over (stages 2-4): starts the services on the old server again (they
+#   were stopped by the final sync) and makes sure the load balancer points at it.
+#   After the cut-over: the same, after stopping the services on the new server. Writes the
+#   new server accepted since the cut-over stay there, unless
+#   migration_rollback_sync_back=true copies the new server's data back first (and fails
+#   unless the copy matches).
+#
+#   ansible-playbook -i inventories/<env> playbooks/migration/rollback.yml
+#   ansible-playbook -i inventories/<env> playbooks/migration/rollback.yml -e migration_rollback_sync_back=true
+- name: "Rollback: stop the new server's services and save its data"
+  hosts: migration_target
+  become: true
+  vars:
+    migration_rollback_sync_back: false
+  pre_tasks:
+    - name: Run the shared checks
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+  tasks:
+    # One writer at a time: once the new server's services stop, clients get errors until
+    # the old server serves again.
+    - name: Stop the services on the new server
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: stopped
+      loop: "{{ migration_services }}"
+      when: not migration_rollback_sync_back | bool
+
+    - name: Stop the services, dump and copy the new server's data
+      ansible.builtin.include_tasks: tasks/dump.yml
+      vars:
+        migration_restore_host: "{{ groups['migration_source'][0] }}"
+        migration_dump_stop_services: true
+      when: migration_rollback_sync_back | bool
+
+    - name: Fingerprint the new server's data
+      ansible.builtin.include_tasks: tasks/fingerprint.yml
+      vars:
+        migration_fingerprint_label: rollback
+      when: migration_rollback_sync_back | bool
+
+- name: "Rollback: bring the old server back"
+  hosts: migration_source
+  become: true
+  vars:
+    migration_rollback_sync_back: false
+  tasks:
+    - name: Restore the new server's data on the old server
+      ansible.builtin.include_tasks: tasks/restore.yml
+      vars:
+        migration_dump_host: "{{ groups['migration_target'][0] }}"
+      when: migration_rollback_sync_back | bool
+
+    - name: Fingerprint the old server's data
+      ansible.builtin.include_tasks: tasks/fingerprint.yml
+      vars:
+        migration_fingerprint_label: rollback
+      when: migration_rollback_sync_back | bool
+
+    - name: Compare with the new server
+      ansible.builtin.include_tasks: tasks/compare.yml
+      vars:
+        migration_compare_with: "{{ groups['migration_target'][0] }}"
+        migration_compare_label: rollback
+      when: migration_rollback_sync_back | bool
+
+    - name: Start the services on the old server
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+      loop: "{{ migration_services }}"
+
+- name: "Rollback: send the clients to the old server"
+  hosts: migration_edge
+  become: true
+  tasks:
+    - name: Point the load balancer at the old server
+      ansible.builtin.import_tasks: tasks/point-edge.yml
+      vars:
+        migration_edge_backend: "{{ groups['migration_source'][0] }}"

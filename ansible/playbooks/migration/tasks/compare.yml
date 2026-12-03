@@ -1,0 +1,26 @@
+---
+# Fail unless this host's fingerprint equals the one taken on the host the data came
+# from. Vars: migration_compare_with (inventory name), migration_compare_label.
+- name: Record the comparison on the controller
+  ansible.builtin.copy:
+    content: |
+      {{ {'label': migration_compare_label, 'from': migration_compare_with, 'to': inventory_hostname,
+          'match': migration_fingerprint == hostvars[migration_compare_with]['migration_fingerprint'],
+          'from_fingerprint': hostvars[migration_compare_with]['migration_fingerprint'],
+          'to_fingerprint': migration_fingerprint} | to_nice_json }}
+    dest: "{{ migration_artifacts_dir }}/compare-{{ migration_compare_label }}.json"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+
+- name: Every table, sequence and file matches the copy's source
+  ansible.builtin.assert:
+    that: migration_fingerprint == hostvars[migration_compare_with]['migration_fingerprint']
+    fail_msg: >-
+      The data on {{ inventory_hostname }} differs from {{ migration_compare_with }}. Do not
+      cut over; see {{ migration_artifacts_dir }}/compare-{{ migration_compare_label }}.json.
+    success_msg: >-
+      Identical: {{ migration_fingerprint.databases | dict2items
+      | map(attribute='value.tables') | map('dict2items') | flatten
+      | map(attribute='value.rows') | sum }} rows,
+      {{ migration_fingerprint.paths.values() | map(attribute='files') | sum }} files.

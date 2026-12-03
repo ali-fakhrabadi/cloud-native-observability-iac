@@ -42,7 +42,7 @@ TERRAFORM := $(TF_DOCKER) --env TF_IN_AUTOMATION=1 --env CHECKPOINT_DISABLE=1 --
 	$(TERRAFORM_IMAGE)
 TFLINT := $(TF_DOCKER) --workdir /work/terraform --env TFLINT_PLUGIN_DIR=/work/.cache/tflint --env GITHUB_TOKEN $(TFLINT_IMAGE)
 
-.PHONY: help env secrets up down destroy ps logs reload smoke drills footprint screenshots check-dashboards dashboards validate test-rules lint ansible-lint test-ansible tools lock ci \
+.PHONY: help env secrets up down destroy ps logs reload smoke drills footprint screenshots check-dashboards dashboards validate test-rules lint ansible-lint test-ansible migration-drill tools lock ci \
 	terraform terraform-init terraform-fmt terraform-lint terraform-scan test-terraform terraform-lock
 
 help: ## Show this help
@@ -119,7 +119,7 @@ test-rules: ## Unit-test alert rules (promtool) and Alertmanager routing (amtool
 
 lint: tools ## YAML, shell, dashboard and runbook checks
 	$(TOOLS) yamllint --strict .
-	docker run --rm --volume "$(CURDIR):/mnt:ro" --workdir /mnt $(SHELLCHECK_IMAGE) scripts/*.sh terraform/modules/*/files/*.sh
+	docker run --rm --volume "$(CURDIR):/mnt:ro" --workdir /mnt $(SHELLCHECK_IMAGE) scripts/*.sh terraform/modules/*/files/*.sh lab/migration/*.sh
 	$(TOOLS) python3 tools/dashboards/build.py --check
 	$(TOOLS) python3 scripts/check_runbooks.py
 
@@ -135,6 +135,10 @@ test-ansible: tools ## Molecule: apply the roles to disposable containers and ve
 			--env ANSIBLE_FORCE_COLOR=1 --env MOLECULE_DOCKER_MIRROR=$(MOLECULE_DOCKER_MIRROR) \
 			$(TOOLS_IMAGE) molecule test || exit 1; \
 	done
+
+# Disposable servers in their own Compose project (lab/migration); removed afterwards.
+migration-drill: tools ## Rehearse the server migration runbook end to end and measure it (MIGRATION_ARGS="--keep")
+	python3 scripts/migration_drill.py $(MIGRATION_ARGS)
 
 tools: ## Build the tooling image (PIP_INDEX_URL=... for a PyPI mirror)
 	docker build --quiet --tag $(TOOLS_IMAGE) $(if $(PIP_INDEX_URL),--build-arg PIP_INDEX_URL=$(PIP_INDEX_URL)) tools > /dev/null

@@ -1,0 +1,17 @@
+---
+# Stage 5: send the clients to the new server (downtime ends). The load balancer only
+# switches after the new server passes its health check, and the run checks that requests
+# through the load balancer now reach the new server.
+#   ansible-playbook -i inventories/<env> playbooks/migration/04-cutover.yml
+- name: "Stage 5: cut over to the new server"
+  hosts: migration_edge
+  become: true
+  pre_tasks:
+    - name: Run the shared checks
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+  tasks:
+    - name: Point the load balancer at the new server
+      ansible.builtin.import_tasks: tasks/point-edge.yml
+      vars:
+        migration_edge_backend: "{{ groups['migration_target'][0] }}"

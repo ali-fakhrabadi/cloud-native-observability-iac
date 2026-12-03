@@ -1,0 +1,13 @@
+---
+- name: Restart the notes API
+  ansible.builtin.systemd_service:
+    name: notes-api
+    state: restarted
+    daemon_reload: true
+  when: notes_app_state == "started"
+
+- name: Reload nginx
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
+  when: notes_app_state == "started"

@@ -1,0 +1,64 @@
+---
+# Stages 3 and 4: copy the data from the old server to the new one.
+#
+#   migration_phase=presync (default)  The old server keeps serving. Dumps and files are
+#       copied while it runs: a rehearsal of the restore, and most files are already in
+#       place for the final sync. Run it as often as you like.
+#   migration_phase=final              Downtime starts: the services on the old server are
+#       stopped, then only what changed is copied, and the run fails unless every table,
+#       sequence and file on the new server matches the old one.
+#
+#   ansible-playbook -i inventories/<env> playbooks/migration/03-sync.yml
+#   ansible-playbook -i inventories/<env> playbooks/migration/03-sync.yml -e migration_phase=final
+- name: "Stages 3-4: dump and copy the data from the old server"
+  hosts: migration_source
+  become: true
+  vars:
+    migration_phase: presync
+  pre_tasks:
+    - name: Run the shared checks
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+    - name: Check the phase
+      ansible.builtin.assert:
+        that: migration_phase in ['presync', 'final']
+        fail_msg: migration_phase must be presync or final.
+        quiet: true
+
+  tasks:
+    # The final sync stops the services right before pg_dump: from there until stage 5
+    # (cut-over), clients get errors.
+    - name: Dump and copy the data
+      ansible.builtin.import_tasks: tasks/dump.yml
+      vars:
+        migration_restore_host: "{{ groups['migration_target'][0] }}"
+        migration_dump_stop_services: "{{ migration_phase == 'final' }}"
+
+    - name: Fingerprint the frozen data
+      ansible.builtin.include_tasks: tasks/fingerprint.yml
+      vars:
+        migration_fingerprint_label: "{{ migration_phase }}"
+
+- name: "Stages 3-4: restore the data on the new server"
+  hosts: migration_target
+  become: true
+  vars:
+    migration_phase: presync
+  tasks:
+    - name: Restore the data and start the services
+      ansible.builtin.import_tasks: tasks/restore.yml
+      vars:
+        migration_dump_host: "{{ groups['migration_source'][0] }}"
+
+    - name: Fingerprint the restored data
+      ansible.builtin.include_tasks: tasks/fingerprint.yml
+      vars:
+        migration_fingerprint_label: "{{ migration_phase }}"
+
+    # During a presync the old server kept writing, so only the final copy must match.
+    - name: Compare with the old server
+      ansible.builtin.include_tasks: tasks/compare.yml
+      vars:
+        migration_compare_with: "{{ groups['migration_source'][0] }}"
+        migration_compare_label: "{{ migration_phase }}"
+      when: migration_phase == 'final'

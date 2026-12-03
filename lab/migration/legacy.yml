@@ -1,0 +1,106 @@
+---
+# Lab only: the "before" picture of the migration drill. The old server runs the sample
+# service unhardened (distribution defaults) with seeded data, and the load balancer
+# sends every client to it. Not part of the runbook.
+#   ansible-playbook -i inventories/migration-lab /work/lab/migration/legacy.yml -e lab_rows=200000 -e lab_files=400
+- name: "Lab: the old server with the service and its data"
+  hosts: migration_source
+  become: true
+  vars:
+    lab_rows: 200000
+    lab_files: 400
+    lab_file_kib: 128
+  roles:
+    - role: notes_app
+  tasks:
+    - name: Apply pending restarts
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for the API
+      ansible.builtin.uri:
+        url: http://127.0.0.1/healthz
+        return_content: true
+      register: lab_health
+      until: lab_health.status == 200
+      retries: 30
+      delay: 1
+
+    - name: Seed the notes table
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -X
+          - -v
+          - ON_ERROR_STOP=1
+          - -d
+          - notes
+          - -c
+          - >-
+            INSERT INTO notes (title, body, created_at)
+            SELECT 'Seeded note ' || g, repeat(md5(g::text || random()::text), 4),
+                   now() - (g || ' seconds')::interval
+            FROM generate_series(1, {{ lab_rows | int }}) AS g
+      become: true
+      become_user: postgres
+      when: lab_health.json.notes == 0
+      changed_when: true
+
+    - name: Seed the attachments
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          for i in $(seq 1 {{ lab_files | int }}); do
+            head -c {{ lab_file_kib | int * 1024 }} /dev/urandom > "attachment-$i.bin"
+          done
+          touch .seeded
+          chown notes:notes ./*.bin .seeded
+        chdir: /var/lib/notes/files
+        creates: /var/lib/notes/files/.seeded
+        executable: /bin/bash
+
+- name: "Lab: the load balancer in front of the old server"
+  hosts: migration_edge
+  become: true
+  tasks:
+    - name: Install nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Send traffic to the old server
+      ansible.builtin.copy:
+        dest: "{{ migration_edge_upstream_file }}"
+        content: |
+          upstream migration_backend {
+              server {{ hostvars[groups['migration_source'][0]]['ansible_host'] }}:{{ migration_backend_port }};
+          }
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Proxy every request to the upstream
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/default
+        content: |
+          server {
+              listen 80 default_server;
+              location / {
+                  proxy_pass http://migration_backend;
+                  proxy_next_upstream off;
+                  proxy_connect_timeout 2s;
+                  proxy_read_timeout 10s;
+              }
+          }
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Start nginx with the new configuration
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
+        enabled: true
+      changed_when: false

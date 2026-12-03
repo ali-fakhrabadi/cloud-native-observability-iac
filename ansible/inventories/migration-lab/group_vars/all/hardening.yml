@@ -1,0 +1,8 @@
+---
+# Hardening of the new server (linux_hardening). SSH only for the sudo group, keys only;
+# HTTP only from the load balancer, whose address 02-build.yml reads first.
+linux_hardening_ssh_allow_groups: [sudo]
+linux_hardening_firewall_allowed_ports:
+  - port: "{{ migration_backend_port }}"
+    from: "{{ hostvars[groups['migration_edge'][0]]['ansible_facts']['default_ipv4']['address'] }}"
+    comment: HTTP from the load balancer

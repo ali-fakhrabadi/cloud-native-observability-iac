@@ -1,0 +1,58 @@
+---
+# Send the load balancer's traffic to one server. Vars: migration_edge_backend (inventory
+# name). nginx reloads gracefully: requests in flight finish on the old upstream.
+- name: Refuse to send traffic to a server that is not healthy
+  ansible.builtin.uri:
+    url: "{{ migration_health_url }}"
+    return_content: true
+  register: migration_backend_health
+  until: migration_backend_health.status == 200
+  retries: 10
+  delay: 2
+  delegate_to: "{{ migration_edge_backend }}"
+
+- name: Write the upstream and test the whole nginx configuration
+  block:
+    - name: Point the upstream at the chosen server
+      ansible.builtin.template:
+        src: upstream.conf.j2
+        dest: "{{ migration_edge_upstream_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: migration_upstream
+
+    - name: Test the nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+  rescue:
+    - name: Put the previous upstream back
+      ansible.builtin.copy:
+        src: "{{ migration_upstream.backup_file }}"
+        dest: "{{ migration_edge_upstream_file }}"
+        remote_src: true
+        mode: "0644"
+      when: migration_upstream.backup_file is defined
+
+    - name: Stop here, traffic still goes where it went before
+      ansible.builtin.fail:
+        msg: nginx rejected the new upstream; the previous one is back in place.
+
+# Not a handler: the reload must happen before the check below, not at the end of the play.
+- name: Reload nginx # noqa: no-handler
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
+  when: migration_upstream is changed
+
+- name: Check clients now reach the chosen server
+  ansible.builtin.uri:
+    url: "{{ migration_edge_health_url }}"
+    return_content: true
+  register: migration_edge_health
+  until: >-
+    migration_edge_health.status == 200
+    and migration_edge_health.json.host == migration_backend_health.json.host
+  retries: 15
+  delay: 1

@@ -1,0 +1,10 @@
+---
+# Sample service for the migration drill: Python API, PostgreSQL, nginx in front.
+notes_app_user: notes
+notes_app_database: notes
+notes_app_port: 8080
+notes_app_data_dir: /var/lib/notes
+notes_app_files_dir: "{{ notes_app_data_dir }}/files"
+notes_app_install_dir: /opt/notes
+# started on a new or rebuilt server; the migration playbooks stop and start it.
+notes_app_state: started

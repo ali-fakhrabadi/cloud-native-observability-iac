@@ -10,8 +10,10 @@ infrastructure with Terraform.
 
 > **How it is verified:** every component is checked in CI (configuration
 > validation, alert rule unit tests, an end-to-end smoke test, Molecule for the Ansible
-> roles, `terraform test` with a mocked provider), and fault-injection drills on a lab
-> host measured how fast real failures reach a receiver ([results](#measured-not-estimated)).
+> roles, `terraform test` with a mocked provider), fault-injection drills on a lab
+> host measured how fast real failures reach a receiver, and a migration drill rehearses the
+> [server build and migration runbook](docs/server-migration-runbook.md) under client
+> traffic ([results](#measured-not-estimated)).
 
 ## Architecture
 
@@ -166,6 +168,7 @@ Numbers from the lab host and from CI, each reproducible with a `make` target:
 | Disk growth | About 230 MB of Prometheus data per day | [Sizing](docs/sizing.md) |
 | Bare Debian 12 to a deployed, smoke-tested stack | 2 min 42 s (Ansible, in CI) | [Sizing](docs/sizing.md#provisioning-time-measured-in-ci) |
 | `make up` on a fresh CI runner, image pulls included | 48-66 s | [Sizing](docs/sizing.md#provisioning-time-measured-in-ci) |
+| Server migration runbook, old server to a hardened, verified new one | 4 min 51 s end to end; clients saw 38.8 s of errors; 0 of 400 acknowledged writes lost; rollback 50 s with the new data copied back | [Runbook](docs/server-migration-runbook.md#measured-in-the-lab) |
 
 ## Security design
 
@@ -219,6 +222,7 @@ its address, and put Sentinel's `METRICS_AUTH_TOKEN` into `secrets/sentinel_metr
 | `make drills ROUNDS=3` | Fault-injection drills: inject real faults, measure time to alert, notification and resolution |
 | `make footprint` | Memory, CPU, series, ingestion and disk use of the running stack, from its own metrics |
 | `make screenshots` | Dark-mode PNG of every dashboard into `docs/images` |
+| `make migration-drill` | Rehearse the server migration runbook in disposable servers and measure it |
 
 ## Ansible: hardening and deployment
 
@@ -268,6 +272,29 @@ namespaced and would change the test host).
 > proxy on the host, or bind it to a private interface. Node Exporter runs in the host
 > network, so UFW does apply to port 9100.
 
+## Server build and migration runbook
+
+[`docs/server-migration-runbook.md`](docs/server-migration-runbook.md) replaces a server with
+a freshly built one hardened by `linux_hardening`, and moves a running service with its
+PostgreSQL databases and files across, one Ansible playbook per stage
+([`ansible/playbooks/migration`](ansible/playbooks/migration)):
+
+| Stage | Playbook | Way back |
+|---|---|---|
+| Inventory of the old server (services, ports, cron, users, SSH settings, data sizes, data fingerprint) | `01-capture.yml` | Read-only |
+| Hardened build of the new server | `02-build.yml` | Rebuild; the old server is untouched |
+| Rehearsal copy while the old server serves | `03-sync.yml` | Run again |
+| Final sync: stop, copy the changes, compare every table, sequence and file | `03-sync.yml -e migration_phase=final` | `rollback.yml` |
+| Cut-over at the load balancer, only to a healthy server | `04-cutover.yml` | `rollback.yml -e migration_rollback_sync_back=true` |
+| Verify: services, hardening, clients reach the new server, the old one no longer writes | `05-verify.yml` | As above |
+
+`make migration-drill` runs all of it against disposable servers (Debian 12 with
+PostgreSQL 15 to Ubuntu 24.04 with PostgreSQL 16) while a probe reads and writes through
+the load balancer, then rolls back with the data copied back and migrates again. CI runs
+it on every push.
+
+![Migration drill results](docs/images/server-migration-drill.png)
+
 ## Terraform: the AWS host
 
 [`terraform/`](terraform) provisions one Debian 12 monitoring host on AWS and prints the
@@ -312,6 +339,8 @@ terraform output -raw ansible_inventory   # hosts.yml for ansible/inventories/<n
    provider, tflint and Trivy **(done)**
 5. Measured fault-injection drills, resource footprint, screenshots and documentation
    **(done)**
+6. Server build and migration runbook with a rollback at every stage, rehearsed under
+   client traffic in a lab and in CI **(done)**
 
 ## License
 

@@ -1,0 +1,137 @@
+---
+# Put the staged dumps and data on this host: stop the services, copy with rsync,
+# recreate and restore the databases, reset ownership, start the services, check health.
+# Vars: migration_dump_host, the server the dumps come from. Needs rsync on this host
+# (02-build.yml installs it on the new server, tasks/dump.yml on the old one).
+- name: Stop the services that write the data
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: stopped
+  loop: "{{ migration_services }}"
+
+- name: Create the dump directory
+  ansible.builtin.file:
+    path: "{{ migration_dump_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+
+- name: Copy the dumps from the controller
+  ansible.posix.synchronize:
+    mode: push
+    src: "{{ migration_staging_dir }}/dumps/"
+    dest: "{{ migration_dump_dir }}/"
+    archive: true
+    delete: true
+    rsync_path: sudo -n rsync
+    use_ssh_args: true
+  become: false
+
+- name: Copy the data directories from the controller
+  ansible.posix.synchronize:
+    mode: push
+    src: "{{ migration_staging_dir }}/paths{{ item.path }}/"
+    dest: "{{ item.path }}/"
+    archive: true
+    delete: true
+    rsync_path: sudo -n rsync
+    use_ssh_args: true
+  loop: "{{ migration_paths }}"
+  loop_control:
+    label: "{{ item.path }}"
+  become: false
+
+# The controller cannot keep owners (it copies as an ordinary user): every file in a data
+# directory gets the directory's owner, as on the source.
+- name: Give the dumps to postgres
+  ansible.builtin.file:
+    path: "{{ migration_dump_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    recurse: true
+
+- name: Give the data directories their owners
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    recurse: true
+  loop: "{{ migration_paths }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Drop the databases (the services are stopped)
+  community.postgresql.postgresql_db:
+    name: "{{ item.name }}"
+    state: absent
+    force: true
+  loop: "{{ migration_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: postgres
+
+- name: Create them empty
+  community.postgresql.postgresql_db:
+    name: "{{ item.name }}"
+    owner: "{{ item.owner }}"
+  loop: "{{ migration_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: postgres
+
+- name: Restore the dumps
+  ansible.builtin.command:
+    argv:
+      - pg_restore
+      - --exit-on-error
+      - --no-owner
+      - --role={{ item.owner }}
+      - --dbname={{ item.name }}
+      - "{{ migration_dump_dir }}/{{ item.name }}.dump"
+  loop: "{{ migration_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: postgres
+  changed_when: true
+  when: hostvars[migration_dump_host]['migration_dump_format'] == 'custom'
+
+- name: Load the plain SQL dumps (from a newer PostgreSQL)
+  ansible.builtin.command:
+    argv:
+      - psql
+      - -X
+      - -q
+      - -v
+      - ON_ERROR_STOP=1
+      - --single-transaction
+      - --dbname={{ item.name }}
+      - --command=SET ROLE "{{ item.owner }}"
+      - --file={{ migration_dump_dir }}/{{ item.name }}.sql
+  loop: "{{ migration_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  become_user: postgres
+  changed_when: true
+  when: hostvars[migration_dump_host]['migration_dump_format'] == 'plain'
+
+- name: Start the services
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: started
+  loop: "{{ migration_services }}"
+
+- name: Wait until the service answers its health check
+  ansible.builtin.uri:
+    url: "{{ migration_health_url }}"
+    return_content: true
+  register: migration_health
+  until: migration_health.status == 200
+  retries: 30
+  delay: 1

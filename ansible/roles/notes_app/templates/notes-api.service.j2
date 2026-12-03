@@ -1,0 +1,20 @@
+[Unit]
+Description=Notes API (sample service for the migration drill)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+User={{ notes_app_user }}
+Group={{ notes_app_user }}
+Environment=NOTES_DSN=dbname={{ notes_app_database }}
+Environment=NOTES_FILES_DIR={{ notes_app_files_dir }}
+Environment=NOTES_PORT={{ notes_app_port }}
+ExecStart=/usr/bin/python3 {{ notes_app_install_dir }}/notes_api.py
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+ReadWritePaths={{ notes_app_data_dir }}
+
+[Install]
+WantedBy=multi-user.target

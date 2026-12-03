@@ -1,0 +1,64 @@
+# Disposable lab for the server migration drill (scripts/migration_drill.py):
+#   old         the server being replaced (Debian 12, PostgreSQL 15), set up by hand-ish
+#   new         the replacement (Ubuntu 24.04, PostgreSQL 16), built by the runbook
+#   edge        the load balancer clients use; the cut-over switches its upstream
+#   controller  the operator's machine running Ansible over SSH
+# Its own Compose project and network: nothing here touches other stacks on the host.
+name: runbook-lab
+
+x-server: &server
+  privileged: true
+  cgroup: host
+  volumes:
+    - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    - ../../.cache/migration-lab/id_ed25519.pub:/etc/lab/authorized_keys:ro
+  tmpfs: [/run, /run/lock, /tmp]
+  networks: [lab]
+  stop_grace_period: 20s
+
+services:
+  old:
+    <<: *server
+    build:
+      context: .
+      dockerfile: host.Dockerfile
+      args: {BASE_IMAGE: "debian:12"}
+    image: runbook-lab/host:debian12
+    hostname: old-server
+
+  new:
+    <<: *server
+    build:
+      context: .
+      dockerfile: host.Dockerfile
+      args: {BASE_IMAGE: "ubuntu:24.04"}
+    image: runbook-lab/host:ubuntu2404
+    hostname: new-server
+
+  edge:
+    <<: *server
+    image: runbook-lab/host:debian12  # built by the old service
+    pull_policy: never
+    hostname: edge
+    depends_on: [old]
+
+  controller:
+    build:
+      context: .
+      dockerfile: controller.Dockerfile
+      args:
+        OPERATOR_UID: ${OPERATOR_UID:-1000}
+        OPERATOR_GID: ${OPERATOR_GID:-1000}
+    image: runbook-lab/controller:local
+    command: [sleep, infinity]
+    init: true
+    environment:
+      # Per-task times in the logs (.cache/migration-lab/logs).
+      ANSIBLE_CALLBACKS_ENABLED: ansible.posix.profile_tasks
+    volumes:
+      - ../..:/work:ro
+      - ../../.cache/migration-lab:/lab
+    networks: [lab]
+
+networks:
+  lab: {}

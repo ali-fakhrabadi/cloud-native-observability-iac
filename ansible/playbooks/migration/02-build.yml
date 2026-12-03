@@ -1,0 +1,48 @@
+---
+# Stage 2: build the new server from code: the hardening role first, then the roles that
+# install the services found in stage 1 (migration_build_roles). Touches only the new
+# server, which receives no traffic yet. Safe to re-run: a second run changes nothing.
+#   ansible-playbook -i inventories/<env> playbooks/migration/02-build.yml
+- name: Learn the load balancer's address (the new server's firewall admits only it)
+  hosts: migration_edge
+  gather_facts: false
+  tasks:
+    - name: Gather network facts
+      ansible.builtin.setup:
+        gather_subset: [network]
+
+- name: "Stage 2: build the new server, hardened"
+  hosts: migration_target
+  become: true
+  pre_tasks:
+    - name: Run the shared checks
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+    - name: Wait for first-boot provisioning
+      ansible.builtin.import_tasks: ../tasks/wait-for-cloud-init.yml
+
+  roles:
+    - role: linux_hardening
+
+  tasks:
+    - name: Install rsync for the data copy
+      ansible.builtin.apt:
+        name: rsync
+        state: present
+
+    - name: Install the services
+      ansible.builtin.include_role:
+        name: "{{ item }}"
+      loop: "{{ migration_build_roles }}"
+
+    - name: Apply pending restarts and reloads
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check the service answers on the new server (still without data)
+      ansible.builtin.uri:
+        url: "{{ migration_health_url }}"
+        return_content: true
+      register: migration_build_health
+      until: migration_build_health.status == 200
+      retries: 30
+      delay: 1

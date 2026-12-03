@@ -1,0 +1,36 @@
+---
+# Shared checks at the start of every migration playbook.
+- name: Check the inventory names exactly one source, one target and one load balancer
+  ansible.builtin.assert:
+    that:
+      - groups['migration_source'] | default([]) | length == 1
+      - groups['migration_target'] | default([]) | length == 1
+      - groups['migration_edge'] | default([]) | length == 1
+      - groups['migration_source'][0] != groups['migration_target'][0]
+    fail_msg: >-
+      The inventory needs the groups migration_source (old server), migration_target (new
+      server) and migration_edge (load balancer or proxy), one different host in each.
+    quiet: true
+
+- name: Check the description of the service being moved
+  ansible.builtin.assert:
+    that:
+      - migration_services is sequence
+      - migration_databases is sequence
+      - migration_paths is sequence
+      - migration_paths | rejectattr('path', 'match', '^/[^/]+') | list | length == 0
+    fail_msg: >-
+      Set migration_services, migration_databases ({name, owner}) and migration_paths
+      ({path, owner, group}, absolute paths, never /) in the inventory.
+    quiet: true
+
+- name: Create the artifacts and staging directories on the controller
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - "{{ migration_artifacts_dir }}"
+    - "{{ migration_staging_dir }}"
+  delegate_to: localhost
+  become: false

@@ -1,0 +1,142 @@
+---
+# Stage 1: inventory of the old server. Read-only: it changes nothing on the server and
+# can run at any time (the report and fingerprint go to the controller).
+#   ansible-playbook -i inventories/<env> playbooks/migration/01-capture.yml
+- name: "Stage 1: capture what runs on the old server"
+  hosts: migration_source
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Run the shared checks
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+    - name: List the packages installed on purpose
+      ansible.builtin.command: apt-mark showmanual
+      register: migration_capture_packages
+      changed_when: false
+      check_mode: false
+
+    - name: Read the service states
+      ansible.builtin.service_facts:
+
+    - name: List the listening sockets
+      ansible.builtin.command: ss -Htlnup
+      register: migration_capture_sockets
+      changed_when: false
+      check_mode: false
+
+    - name: Find cron jobs
+      ansible.builtin.find:
+        paths: [/etc/cron.d, /var/spool/cron/crontabs]
+        file_type: file
+      register: migration_capture_cron
+
+    - name: Find systemd timers
+      ansible.builtin.find:
+        paths: [/etc/systemd/system]
+        patterns: ["*.timer"]
+        recurse: true
+        file_type: any
+      register: migration_capture_timers
+
+    - name: List the login accounts
+      ansible.builtin.command:
+        argv: [awk, -F, ":", '$3 >= 1000 && $3 < 65534 && $7 !~ /(nologin|false)$/ {print $1}', /etc/passwd]
+      register: migration_capture_users
+      changed_when: false
+      check_mode: false
+
+    - name: Read the effective SSH settings
+      ansible.builtin.command: sshd -T
+      register: migration_capture_sshd
+      changed_when: false
+      check_mode: false
+
+    - name: Check whether a firewall is active
+      ansible.builtin.command: ufw status
+      register: migration_capture_ufw
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Measure the databases
+      ansible.builtin.command:
+        argv:
+          - psql
+          - -X
+          - -A
+          - -t
+          - -F
+          - " "
+          - -c
+          - SELECT current_setting('server_version'), datname, pg_database_size(datname) FROM pg_database WHERE NOT datistemplate ORDER BY 2
+      register: migration_capture_databases
+      become: true
+      become_user: postgres
+      changed_when: false
+      check_mode: false
+      when: migration_databases | length > 0
+
+    - name: Measure the data directories
+      ansible.builtin.command:
+        argv: [du, -sb, "{{ item.path }}"]
+      loop: "{{ migration_paths }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: migration_capture_du
+      changed_when: false
+      check_mode: false
+
+    - name: Fingerprint the data before anything moves
+      ansible.builtin.import_tasks: tasks/fingerprint.yml
+      vars:
+        migration_fingerprint_label: capture
+
+    - name: Assemble the report
+      vars:
+        migration_capture_ssh_keys: "^({{ migration_report_ssh_settings | join('|') }}) "
+      ansible.builtin.set_fact:
+        migration_capture:
+          host: "{{ inventory_hostname }}"
+          os: "{{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+          kernel: "{{ ansible_facts['kernel'] }}"
+          cpus: "{{ ansible_facts['processor_vcpus'] }}"
+          memory_mb: "{{ ansible_facts['memtotal_mb'] }}"
+          mounts: "{{ ansible_facts['mounts'] | map(attribute='mount') | list }}"
+          packages_manual: "{{ migration_capture_packages.stdout_lines }}"
+          services_enabled: >-
+            {{ ansible_facts['services'].values() | selectattr('source', 'eq', 'systemd') | selectattr('status', 'eq', 'enabled')
+               | map(attribute='name') | sort }}
+          services_running: >-
+            {{ ansible_facts['services'].values() | selectattr('source', 'eq', 'systemd') | selectattr('state', 'eq', 'running')
+               | map(attribute='name') | sort }}
+          listening: "{{ migration_capture_sockets.stdout_lines | map('split') | map('join', ' ') | list }}"
+          scheduled_jobs: >-
+            {{ (migration_capture_cron.files + migration_capture_timers.files)
+               | map(attribute='path') | map('basename') | unique | sort }}
+          login_users: "{{ migration_capture_users.stdout_lines }}"
+          ssh: "{{ migration_capture_sshd.stdout_lines | select('match', migration_capture_ssh_keys) | list }}"
+          firewall: "{{ migration_capture_ufw.stdout_lines[0] | default('ufw not installed') }}"
+          databases: "{{ migration_capture_databases.stdout_lines | default([]) | map('split') | map('join', ' ') | list }}"
+          data_bytes: "{{ migration_capture_du.results | map(attribute='stdout') | map('split') | map('join', ' ') | list }}"
+          fingerprint: "{{ migration_fingerprint }}"
+
+    - name: Save the report on the controller
+      ansible.builtin.copy:
+        content: "{{ migration_capture | to_nice_json }}\n"
+        dest: "{{ migration_artifacts_dir }}/capture-{{ inventory_hostname }}.json"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+
+    - name: Show what the new server has to provide
+      ansible.builtin.debug:
+        msg:
+          - "{{ migration_capture.os }}, {{ migration_capture.cpus }} vCPU, {{ migration_capture.memory_mb }} MB"
+          - "Running services: {{ migration_capture.services_running | join(', ') }}"
+          - "Listening: {{ migration_capture.listening | join(', ') }}"
+          - "Databases (version, name, bytes): {{ migration_capture.databases | join('; ') }}"
+          - "Data: {{ migration_capture.data_bytes }}"
+          - "SSH: {{ migration_capture.ssh }}"
+          - "Firewall: {{ migration_capture.firewall }}"
+          - Anything in this report that no role installs must be added to migration_build_roles before stage 2.

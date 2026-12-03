@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: notes_app
+  namespace: ali_fakhrabadi
+  author: Ali Fakhrabadi
+  description: Sample service (Python API, PostgreSQL, nginx) moved by the server migration runbook
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions: [bookworm]
+    - name: Ubuntu
+      versions: [noble]
+  galaxy_tags: [sample, postgresql, nginx]
+dependencies: []
